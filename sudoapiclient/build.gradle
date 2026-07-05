@@ -85,7 +85,7 @@ dependencies {
     // Sudo Platform SDKs.
     implementation 'com.sudoplatform:sudologging:6.0.0'
     implementation 'com.sudoplatform:sudoconfigmanager:9.0.0'
-    implementation 'com.sudoplatform:sudouser:21.0.0'
+    implementation 'com.sudoplatform:sudouser:21.1.1'
 }
 
 // Returns a list of `configurations` which should not be scanned for vulnerabilities
