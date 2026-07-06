@@ -20,6 +20,7 @@ import com.sudoplatform.sudologging.Logger
 import com.sudoplatform.sudouser.SudoUserClient
 import com.sudoplatform.sudouser.amplify.GraphQLAuthProvider
 import com.sudoplatform.sudouser.amplify.GraphQLClient
+import com.sudoplatform.sudouser.amplify.TokenRefreshCoordinator
 import com.sudoplatform.sudouser.http.ConvertClientErrorsInterceptor
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
@@ -172,7 +173,8 @@ object ApiClientManager {
             apiCategory.configure(apiCategoryConfiguration, context)
             apiCategory.initialize(context)
 
-            val client = GraphQLClient(apiCategory)
+            val tokenRefreshCoordinator = TokenRefreshCoordinator(sudoUserClient)
+            val client = GraphQLClient(apiCategory, tokenRefreshCoordinator)
 
             this.namespacedClients["$configNamespaceToUse:$userClientHash"] = client
             return client
