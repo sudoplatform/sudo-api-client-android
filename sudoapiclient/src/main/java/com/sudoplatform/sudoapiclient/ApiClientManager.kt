@@ -12,21 +12,18 @@ import com.amplifyframework.api.ApiCategory
 import com.amplifyframework.api.ApiCategoryConfiguration
 import com.amplifyframework.api.aws.AWSApiPlugin
 import com.amplifyframework.api.aws.ApiAuthProviders
-import com.appmattus.certificatetransparency.cache.AndroidDiskCache
-import com.appmattus.certificatetransparency.certificateTransparencyInterceptor
-import com.appmattus.certificatetransparency.loglist.LogListDataSourceFactory
 import com.sudoplatform.sudoconfigmanager.DefaultSudoConfigManager
 import com.sudoplatform.sudologging.Logger
 import com.sudoplatform.sudouser.SudoUserClient
 import com.sudoplatform.sudouser.amplify.GraphQLAuthProvider
 import com.sudoplatform.sudouser.amplify.GraphQLClient
 import com.sudoplatform.sudouser.amplify.TokenRefreshCoordinator
+import com.sudoplatform.sudouser.http.CertificateTransparencyInterceptorFactory
 import com.sudoplatform.sudouser.http.ConvertClientErrorsInterceptor
 import okhttp3.ConnectionPool
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import org.json.JSONObject
-import java.time.Instant
-import java.time.temporal.ChronoUnit
 import java.util.concurrent.TimeUnit
 
 /**
@@ -35,13 +32,11 @@ import java.util.concurrent.TimeUnit
 object ApiClientManager {
     private const val CONFIG_NAMESPACE_IDENTITY_SERVICE = "identityService"
     private const val CONFIG_NAMESPACE_API_SERVICE = "apiService"
-    private const val CONFIG_NAMESPACE_CT_LOG_LIST_SERVICE = "ctLogListService"
 
     private const val CONFIG_REGION = "region"
     private const val CONFIG_POOL_ID = "poolId"
     private const val CONFIG_CLIENT_ID = "clientId"
     private const val CONFIG_API_URL = "apiUrl"
-    private const val CONFIG_LOG_LIST_URL = "logListUrl"
 
     private const val DEFAULT_CONFIG_NAMESPACE = CONFIG_NAMESPACE_API_SERVICE
 
@@ -111,7 +106,7 @@ object ApiClientManager {
         this.namespacedClients["$configNamespaceToUse:$userClientHash"] ?.let { return it }
 
         val identityServiceConfig = sudoConfigManager.getConfigSet(CONFIG_NAMESPACE_IDENTITY_SERVICE)
-        val ctLogListServiceConfig = sudoConfigManager.getConfigSet(CONFIG_NAMESPACE_CT_LOG_LIST_SERVICE)
+        val ctLogListServiceConfig = sudoConfigManager.getConfigSet(CertificateTransparencyInterceptorFactory.CONFIG_NAMESPACE)
 
         require(identityServiceConfig != null && configSetToUse != null) { "Identity, API or requested service configuration is missing." }
 
@@ -154,7 +149,8 @@ object ApiClientManager {
                     """.trimIndent(),
                 )
             val authProvider = GraphQLAuthProvider(sudoUserClient)
-            val logListUrl = ctLogListServiceConfig?.getString(CONFIG_LOG_LIST_URL)
+            // Created here so that an invalid ctLogListService config fails client setup.
+            val ctInterceptor = CertificateTransparencyInterceptorFactory.create(context, ctLogListServiceConfig, logger)
 
             val apiCategoryConfiguration = ApiCategoryConfiguration()
             apiCategoryConfiguration.populateFromJSON(graphqlConfig)
@@ -166,7 +162,7 @@ object ApiClientManager {
                     .apiAuthProviders(authProviders)
                     .configureClient(
                         "Default",
-                    ) { builder -> this.buildOkHttpClient(builder, context, logListUrl) }
+                    ) { builder -> this.buildOkHttpClient(builder, ctInterceptor) }
                     .build()
 
             apiCategory.addPlugin(awsApiPlugin)
@@ -199,33 +195,13 @@ object ApiClientManager {
     }
 
     /**
-     * Construct the [OkHttpClient] configured with the certificate transparency checking interceptor.
+     * Construct the [OkHttpClient] configured with the certificate transparency checking interceptor,
+     * if one is provided (it is null on Android 16 and later).
      */
     private fun buildOkHttpClient(
         builder: OkHttpClient.Builder,
-        context: Context,
-        ctLogListUrl: String?,
+        ctInterceptor: Interceptor?,
     ): OkHttpClient.Builder {
-        val url = ctLogListUrl ?: "https://www.gstatic.com/ct/log_list/v3/"
-        this.logger?.info("Using CT log list URL: $url")
-        val interceptor =
-            certificateTransparencyInterceptor {
-                setLogListDataSource(
-                    LogListDataSourceFactory.createDataSource(
-                        logListService = LogListDataSourceFactory.createLogListService(url),
-                        diskCache = AndroidDiskCache(context),
-                        now = {
-                            // Currently there's an issue where the new version of CT library invalidates the
-                            // cached log list if the log list timestamp is more than 24 hours old. This assumes
-                            // Google's log list and our mirror is updated every 24 hours which is not guaranteed.
-                            // We will override the definition of now to be 2 weeks in the past to be in
-                            // sync with our update interval. This override only impacts the calculation of cache
-                            // expiry in the CT library.
-                            Instant.now().minus(14, ChronoUnit.DAYS)
-                        },
-                    ),
-                )
-            }
         val okHttpClient =
             builder
                 .readTimeout(30L, TimeUnit.SECONDS)
@@ -236,7 +212,7 @@ object ApiClientManager {
                     addInterceptor(ConvertClientErrorsInterceptor())
 
                     // Certificate transparency checking
-                    addNetworkInterceptor(interceptor)
+                    ctInterceptor?.let { addNetworkInterceptor(it) }
                 }
         return okHttpClient
     }
